@@ -150,6 +150,22 @@ class TestCommands(CliTestCase):
         self.assertEqual(code, 0)
         _, out, _ = self.run_cli("search", "-category", "etc")
         self.assertIn("TX-000001", out)
+        self.assertIn("대체 후보:", err)  # 힌트에 고를 수 있는 카테고리 목록을 보여 준다
+
+    def test_category_remove_interactive_asks_replacement(self) -> None:
+        self.add("2024-01-15", "expense", "food", 1)
+        code, out, _ = self.run_cli("category", "remove", inputs=["food", ""])  # 엔터 = 취소
+        self.assertEqual(code, 0)
+        self.assertIn("[취소]", out)
+        code, out, _ = self.run_cli("category", "remove", inputs=["food", "etc"])
+        self.assertEqual(code, 0)
+        self.assertIn("'etc' 로 옮겼습니다", out)
+
+    def test_command_help_shows_examples(self) -> None:
+        for argv in (["update", "-help"], ["category", "remove", "-help"], ["export", "-help"]):
+            with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()) as out:
+                main(argv)
+            self.assertIn("예시:", out.getvalue(), argv)
 
     def test_export_import_roundtrip(self) -> None:
         self.add("2024-01-15", "expense", "food", 15000, memo="커피, 빵", tags="a,b")

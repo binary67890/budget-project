@@ -20,7 +20,7 @@ from typing import Callable, NoReturn, Sequence, TypeVar
 
 from . import __version__
 from .decorators import handle_errors, log_execution, timed
-from .errors import EXIT_OK, EXIT_USAGE, BudgetAppError, ValidationError
+from .errors import EXIT_OK, EXIT_USAGE, BudgetAppError, ConflictError, ValidationError
 from .formatters import (
     budget_lines,
     format_budgets,
@@ -334,8 +334,20 @@ def cmd_category_list(app: App, args: argparse.Namespace) -> int:
 @log_execution
 @timed
 def cmd_category_remove(app: App, args: argparse.Namespace) -> int:
-    name = args.name if args.name is not None else ask("삭제할 카테고리명: ", normalize_category)
-    removed, replacement, moved_tx, moved_rules = app.categories.remove(name, args.replace)
+    interactive = args.name is None
+    name = args.name if not interactive else ask("삭제할 카테고리명: ", normalize_category)
+    try:
+        removed, replacement, moved_tx, moved_rules = app.categories.remove(name, args.replace)
+    except ConflictError as exc:
+        if not interactive or args.replace:
+            raise
+        # 대화형: 사용 중이면 그 자리에서 대체 카테고리를 고르게 한다(Enter = 취소)
+        print_error(exc.message, exc.hint)
+        target = _read("대체 카테고리(엔터=취소): ").strip()
+        if not target:
+            print("[취소] 삭제하지 않았습니다.")
+            return EXIT_OK
+        removed, replacement, moved_tx, moved_rules = app.categories.remove(name, target)
     print(f"[삭제 완료] category={removed}")
     if replacement:
         print(f"  거래 {moved_tx}건, 반복 규칙 {moved_rules}건을 '{replacement}' 로 옮겼습니다.")
@@ -503,6 +515,52 @@ def _period_options(p: argparse.ArgumentParser, *, month: bool) -> None:
     p.add_argument("-to", dest="date_to", metavar="YYYY-MM-DD", help="종료일(포함)")
 
 
+# 명령별 '-help' 하단에 보여 줄 자주 쓰는 입력 예시 (키: "명령" 또는 "명령 하위명령")
+COMMAND_EXAMPLES: dict[str, tuple[str, ...]] = {
+    "add": (
+        "add                                   (대화형: 날짜는 엔터=오늘)",
+        "add -date 2024-01-15 -type expense -category food -amount 15000 -memo 점심 -tags meal",
+    ),
+    "list": ("list", "list -limit 50"),
+    "search": (
+        "search -from 2024-01-01 -to 2024-01-31",
+        "search -category food -q 점심 -limit 10",
+        "search -type income -tag bonus",
+    ),
+    "summary": ("summary", "summary -month 2024-01 -top 3"),
+    "update": (
+        "update -id TX-000012 -amount 12000 -memo 저녁",
+        "update -id 12 -tags \"\"                 (태그 비우기, id 는 12 / tx-12 도 가능)",
+    ),
+    "delete": ("delete -id TX-000012",),
+    "budget set": ("budget set -month 2024-01 -amount 500000",),
+    "budget get": ("budget get", "budget get -month 2024-01"),
+    "budget remove": ("budget remove -month 2024-01",),
+    "category add": ("category add -name hobby",),
+    "category remove": (
+        "category remove -name hobby                (사용 중이 아니면 바로 삭제)",
+        "category remove -name food -replace etc    (사용 중이면 대체 카테고리로 옮긴 뒤 삭제)",
+    ),
+    "import": ("import -from import.csv", "import -from bank.csv -create-categories"),
+    "export": (
+        "export -out jan.csv -month 2024-01",
+        "export -out q1-food.csv -from 2024-01-01 -to 2024-03-31 -category food -force",
+    ),
+    "backup": ("backup", "backup -list"),
+    "recurring add": ("recurring add -day 25 -type income -category salary -amount 3000000 -memo 월급",),
+    "recurring remove": ("recurring remove -id RC-0001",),
+    "recurring apply": ("recurring apply -month 2024-02     (다시 실행해도 중복 생성 안 됨)",),
+}
+
+
+def _examples_epilog(key: str, extra: str | None = None) -> str | None:
+    lines = [f"  {PROG} {ex}" for ex in COMMAND_EXAMPLES.get(key, ())]
+    parts = [extra] if extra else []
+    if lines:
+        parts.append("예시:\n" + "\n".join(lines))
+    return "\n\n".join(parts) or None
+
+
 def build_parser() -> KoArgumentParser:
     common = _common_parent()
     parser = KoArgumentParser(
@@ -530,9 +588,13 @@ def build_parser() -> KoArgumentParser:
     sub = parser.add_subparsers(title="명령", metavar="<command>", dest="command")
 
     def command(name: str, help_text: str, handler: Callable[[App, argparse.Namespace], int] | None = None,
-                parent_sub: argparse._SubParsersAction | None = None) -> KoArgumentParser:  # type: ignore[type-arg]
+                parent_sub: argparse._SubParsersAction | None = None,  # type: ignore[type-arg]
+                group: str | None = None) -> KoArgumentParser:
         target = parent_sub if parent_sub is not None else sub
-        p: KoArgumentParser = target.add_parser(name, help=help_text, description=help_text, parents=[common])
+        key = f"{group} {name}" if group else name
+        p: KoArgumentParser = target.add_parser(
+            name, help=help_text, description=help_text, parents=[common], epilog=_examples_epilog(key)
+        )
         if handler is not None:
             p.set_defaults(handler=handler)
         return p
@@ -573,22 +635,22 @@ def build_parser() -> KoArgumentParser:
     # budget
     p = command("budget", "월 예산 관리 (set/get/list/remove)")
     bsub = p.add_subparsers(title="하위 명령", metavar="<action>", dest="action", required=True)
-    bp = command("set", "월 예산 설정(있으면 교체)", cmd_budget_set, bsub)
+    bp = command("set", "월 예산 설정(있으면 교체)", cmd_budget_set, bsub, "budget")
     bp.add_argument("-month", required=True, metavar="YYYY-MM")
     bp.add_argument("-amount", required=True, metavar="N")
-    bp = command("get", "월 예산 및 사용률 조회", cmd_budget_get, bsub)
+    bp = command("get", "월 예산 및 사용률 조회", cmd_budget_get, bsub, "budget")
     bp.add_argument("-month", metavar="YYYY-MM", help="대상 월 (기본: 이번 달)")
-    command("list", "전체 예산 목록과 사용률", cmd_budget_list, bsub)
-    bp = command("remove", "월 예산 삭제", cmd_budget_remove, bsub)
+    command("list", "전체 예산 목록과 사용률", cmd_budget_list, bsub, "budget")
+    bp = command("remove", "월 예산 삭제", cmd_budget_remove, bsub, "budget")
     bp.add_argument("-month", required=True, metavar="YYYY-MM")
 
     # category
     p = command("category", "카테고리 관리 (add/list/remove)")
     csub = p.add_subparsers(title="하위 명령", metavar="<action>", dest="action", required=True)
-    cp = command("add", "카테고리 추가 (-name 없으면 대화형)", cmd_category_add, csub)
+    cp = command("add", "카테고리 추가 (-name 없으면 대화형)", cmd_category_add, csub, "category")
     cp.add_argument("-name", metavar="NAME")
-    command("list", "카테고리 목록(사용 건수 포함)", cmd_category_list, csub)
-    cp = command("remove", "카테고리 삭제 (사용 중이면 -replace 필요)", cmd_category_remove, csub)
+    command("list", "카테고리 목록(사용 건수 포함)", cmd_category_list, csub, "category")
+    cp = command("remove", "카테고리 삭제 (사용 중이면 -replace 필요)", cmd_category_remove, csub, "category")
     cp.add_argument("-name", metavar="NAME")
     cp.add_argument("-replace", metavar="NAME", help="사용 중인 거래/반복규칙을 옮길 대체 카테고리")
 
@@ -597,7 +659,7 @@ def build_parser() -> KoArgumentParser:
     p.add_argument("-from", dest="src", required=True, metavar="CSV", help="가져올 CSV 파일")
     p.add_argument("-create-categories", dest="create_categories", action="store_true",
                    help="없는 카테고리를 자동 등록")
-    p.epilog = f"CSV 스키마(UTF-8, 헤더 필수): {','.join(CSV_COLUMNS)}"
+    p.epilog = _examples_epilog("import", f"CSV 스키마(UTF-8, 헤더 필수): {','.join(CSV_COLUMNS)}")
 
     p = command("export", "CSV 내보내기 (-month 또는 -from/-to 필수)", cmd_export)
     p.add_argument("-out", required=True, metavar="CSV", help="저장할 CSV 경로")
@@ -605,7 +667,7 @@ def build_parser() -> KoArgumentParser:
     p.add_argument("-category", metavar="NAME", help="카테고리(선택)")
     p.add_argument("-type", metavar="income|expense", help="타입(선택)")
     p.add_argument("-force", action="store_true", help="같은 이름의 파일이 있으면 덮어쓰기")
-    p.epilog = f"CSV 스키마(UTF-8, 헤더 포함): {','.join(CSV_COLUMNS)}"
+    p.epilog = _examples_epilog("export", f"CSV 스키마(UTF-8, 헤더 포함): {','.join(CSV_COLUMNS)}")
 
     # backup
     p = command("backup", "데이터 파일 백업 (data/backups/backup-<timestamp>)", cmd_backup)
@@ -614,12 +676,12 @@ def build_parser() -> KoArgumentParser:
     # recurring
     p = command("recurring", "반복 내역 관리 (add/list/remove/apply)")
     rsub = p.add_subparsers(title="하위 명령", metavar="<action>", dest="action", required=True)
-    rp = command("add", "반복 규칙 추가 (옵션 없으면 대화형)", cmd_recurring_add, rsub)
+    rp = command("add", "반복 규칙 추가 (옵션 없으면 대화형)", cmd_recurring_add, rsub, "recurring")
     _tx_field_options(rp, day=True)
-    command("list", "반복 규칙 목록", cmd_recurring_list, rsub)
-    rp = command("remove", "반복 규칙 삭제", cmd_recurring_remove, rsub)
+    command("list", "반복 규칙 목록", cmd_recurring_list, rsub, "recurring")
+    rp = command("remove", "반복 규칙 삭제", cmd_recurring_remove, rsub, "recurring")
     rp.add_argument("-id", required=True, metavar="ID", help="규칙 id (예: RC-0001)")
-    rp = command("apply", "특정 월에 반복 거래 생성(중복 생성 안 함)", cmd_recurring_apply, rsub)
+    rp = command("apply", "특정 월에 반복 거래 생성(중복 생성 안 함)", cmd_recurring_apply, rsub, "recurring")
     rp.add_argument("-month", metavar="YYYY-MM", help="대상 월 (기본: 이번 달)")
 
     return parser
