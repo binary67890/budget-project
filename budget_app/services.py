@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final, Iterable, Iterator, Mapping, Sequence
 
-from .errors import BudgetAppError, ConflictError, NotFoundError, ValidationError
+from .errors import BudgetAppError, ConflictError, NotFoundError, StorageError, ValidationError
 from .models import (
     Budget,
     MonthlySummary,
@@ -114,9 +114,12 @@ class CategoryService:
                 raise ValidationError("대체 카테고리가 삭제할 카테고리와 같습니다.", "다른 카테고리를 지정하세요.")
 
         if (tx_count or rule_count) and replacement is None:
+            candidates = [c for c in self.store.list() if c != name]
+            example = "etc" if "etc" in candidates else (candidates[0] if candidates else "<새 카테고리>")
+            choice = f"대체 후보: {', '.join(candidates)}. " if candidates else "먼저 'category add' 로 대체 카테고리를 만드세요. "
             raise ConflictError(
                 f"'{name}' 카테고리를 사용하는 거래 {tx_count}건, 반복 규칙 {rule_count}건이 있어 삭제할 수 없습니다.",
-                f"대체 카테고리를 지정하세요. 예: category remove -name {name} -replace etc",
+                f"{choice}예: category remove -name {name} -replace {example}",
             )
 
         moved_tx = moved_rules = 0
@@ -359,7 +362,7 @@ class CsvService:
                         result.skipped += 1
                         result.errors.append(f"{reader.line_num}행: {exc.message}")
         except UnicodeDecodeError:
-            raise ValidationError(
+            raise StorageError(  # 종료 코드 4: 인코딩 오류
                 f"CSV 파일이 UTF-8 인코딩이 아닙니다: {path}",
                 "UTF-8로 다시 저장하세요 (엑셀: 'CSV UTF-8(쉼표로 분리)' 형식).",
             ) from None
