@@ -1,4 +1,16 @@
 __pycache__/
 *.pyc
+
+# 데이터 폴더 기본 제외
 /data/*
+
+# 학습 및 평가용 데이터 허용
 !/data/.gitkeep
+!/data/transactions.jsonl
+!/data/categories.jsonl
+!/data/budgets.jsonl
+!/data/recurring.jsonl
+!/data/meta.json
+
+# 실행 로그 제외
+*.log

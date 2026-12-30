@@ -1,0 +1,2 @@
+{"id":"TX-000001","type":"income","date":"2026-12-01","amount":300000,"category":"allowance","memo":"\"12월 용돈\"","tags":[]}
+{"id":"TX-000002","type":"expense","date":"2026-12-30","amount":8000,"category":"food","memo":"점심 식사","tags":[]}
